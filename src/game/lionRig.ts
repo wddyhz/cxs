@@ -183,14 +183,27 @@ export class LionRig {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        // Disable self-shadowing so low-res world shadow map never smudges white clothes or face
+        mesh.receiveShadow = false;
         mesh.frustumCulled = false;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of mats) {
           if (mat && 'roughness' in mat) {
             const std = mat as THREE.MeshStandardMaterial;
-            std.envMapIntensity = 0.72;
-            if (std.metalness > 0.35) std.metalness = 0.25;
+            std.metalness = 0.0;
+            std.roughness = 0.62;
+            std.envMapIntensity = 0.45;
+            if (std.map) {
+              // Prevent GPU mipmaps from bleeding neighboring blue/orange UV islands into white areas
+              std.map.generateMipmaps = false;
+              std.map.minFilter = THREE.LinearFilter;
+              std.map.magFilter = THREE.LinearFilter;
+              std.map.needsUpdate = true;
+              // Gentle self-lit color lift keeps whites pure white and gold sunny in shadow creases
+              std.emissiveMap = std.map;
+              std.emissive = new THREE.Color(0xffffff);
+              std.emissiveIntensity = 0.22;
+            }
             std.needsUpdate = true;
           }
         }
