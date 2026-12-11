@@ -2,7 +2,7 @@ import './style.css';
 import { getCampusRank } from './game/config';
 import { ParkourEngine } from './game/engine';
 import { generateScorecardDataUrl } from './game/scorecard';
-import type { GamePhase, RunStats } from './game/types';
+import type { GamePhase, ModelLoadState, RunStats } from './game/types';
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -25,10 +25,8 @@ const controlHint = $('control-hint');
 
 const screenTitle = $('screen-title');
 const titleBest = $('title-best');
-const btnStart = $('btn-start');
+const btnStart = $('btn-start') as HTMLButtonElement;
 const btnTitleSound = $('btn-title-sound');
-const glbUpload = $('glb-upload') as HTMLInputElement;
-const modelStatus = $('model-status');
 
 const screenPause = $('screen-pause');
 const btnResume = $('btn-resume');
@@ -51,6 +49,7 @@ let toastTimer: number | null = null;
 let hintTimer: number | null = null;
 let latestScorecardUrl = '';
 let hasShownHint = false;
+let modelStatus: ModelLoadState['status'] = 'loading';
 
 const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 
@@ -79,6 +78,21 @@ function showControlHintOnce(): void {
 function updateSoundLabels(muted: boolean): void {
   btnSound.textContent = muted ? '🔇' : '🔊';
   btnTitleSound.textContent = muted ? '🔇 音效：关' : '🔊 音效：开';
+}
+
+function updateModelStateUI(state: ModelLoadState): void {
+  modelStatus = state.status;
+  if (state.status === 'loading') {
+    btnStart.disabled = true;
+    btnStart.textContent =
+      state.progress > 0 ? `小狮子赶来中... ${state.progress}%` : '小狮子赶来中...';
+  } else if (state.status === 'ready') {
+    btnStart.disabled = false;
+    btnStart.textContent = '开始冲刺';
+  } else {
+    btnStart.disabled = false;
+    btnStart.textContent = '网络较慢，点此重试加载';
+  }
 }
 
 function updatePhaseUI(phase: GamePhase): void {
@@ -114,9 +128,7 @@ const engine = new ParkourEngine(canvas, {
   onPhaseChange: updatePhaseUI,
   onStatsUpdate: updateStatsUI,
   onMilestone: showToast,
-  onModelStatus: (msg) => {
-    modelStatus.textContent = msg;
-  },
+  onModelState: updateModelStateUI,
   onGameOver: async (stats, snapshotDataUrl) => {
     const rank = getCampusRank(stats.score);
     goBadge.textContent = `🏅 ${rank.title}`;
@@ -140,7 +152,13 @@ titleBest.textContent = engine.getBestScore().toLocaleString('zh-CN');
 updateSoundLabels(engine.audio.isMuted());
 
 // Button bindings
-btnStart.addEventListener('click', () => engine.startRun());
+btnStart.addEventListener('click', () => {
+  if (modelStatus === 'error') {
+    void engine.loadCharacterModel();
+    return;
+  }
+  engine.startRun();
+});
 btnRestart.addEventListener('click', () => engine.startRun());
 btnPause.addEventListener('click', () => engine.pause());
 btnResume.addEventListener('click', () => engine.resume());
@@ -154,14 +172,6 @@ const onToggleSound = (): void => {
 };
 btnSound.addEventListener('click', onToggleSound);
 btnTitleSound.addEventListener('click', onToggleSound);
-
-glbUpload.addEventListener('change', () => {
-  const file = glbUpload.files?.[0];
-  if (file) {
-    void engine.loadLocalGlbFile(file);
-    glbUpload.value = '';
-  }
-});
 
 btnSaveCard.addEventListener('click', () => {
   if (!latestScorecardUrl) return;

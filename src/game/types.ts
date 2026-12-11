@@ -8,6 +8,11 @@ export type ObstacleKind = 'hurdle' | 'banner' | 'shuttle' | 'crates';
 
 export type PowerupKind = 'magnet' | 'shield';
 
+export interface ModelLoadState {
+  status: 'loading' | 'ready' | 'error';
+  progress: number; // 0..100
+}
+
 export interface RunStats {
   score: number;
   distance: number;
@@ -25,5 +30,5 @@ export interface GameCallbacks {
   onStatsUpdate: (stats: RunStats) => void;
   onMilestone: (text: string) => void;
   onGameOver: (stats: RunStats, snapshotDataUrl: string | null) => void;
-  onModelStatus: (message: string) => void;
+  onModelState: (state: ModelLoadState) => void;
 }

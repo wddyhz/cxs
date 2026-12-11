@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import lionModelUrl from '../assets/lion.glb?url';
 import { GAME_CONFIG } from './config';
 
 export interface LionAnimState {
@@ -32,9 +33,8 @@ interface RiggedBones {
 }
 
 /**
- * Drives the HD 9-bone rigged lion.glb (real alternating leg stride, knee bend, arm pump,
- * torso sprint lean & counter-twist), plays embedded AnimationClips if a user imports an
- * animated .glb, or falls back cleanly to a procedural placeholder.
+ * Loads the bundled cache-busted HD 9-bone rigged lion.glb with automatic retries and
+ * drives real alternating leg stride, knee bend, arm pump, and torso sprint lean.
  */
 export class LionRig {
   public readonly root = new THREE.Group();
@@ -44,18 +44,10 @@ export class LionRig {
   private readonly shieldBubble: THREE.Group;
   private readonly magnetAura: THREE.Group;
 
-  private placeholderParts: {
-    leftArm?: THREE.Object3D;
-    rightArm?: THREE.Object3D;
-    leftFoot?: THREE.Object3D;
-    rightFoot?: THREE.Object3D;
-    headGroup?: THREE.Object3D;
-  } = {};
-
   private riggedBones: RiggedBones | null = null;
   private mixer: THREE.AnimationMixer | null = null;
   private currentModel: THREE.Object3D | null = null;
-  private isCustomGlb = false;
+  private ready = false;
 
   private runCycle = 0;
   private idleTime = 0;
@@ -93,6 +85,7 @@ export class LionRig {
     });
     this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
     this.shadowMesh.position.y = 0.025;
+    this.shadowMesh.visible = false; // Show once the real 3D lion mounts
     this.root.add(this.shadowMesh);
 
     this.shieldBubble = this.createShieldVisual();
@@ -102,42 +95,59 @@ export class LionRig {
     this.magnetAura = this.createMagnetVisual();
     this.magnetAura.visible = false;
     this.root.add(this.magnetAura);
-
-    this.usePlaceholder();
   }
 
-  public usePlaceholder(): void {
-    this.clearCurrentModel();
-    const { group, parts } = this.buildBlindBoxPlaceholder();
-    this.placeholderParts = parts;
-    this.riggedBones = null;
-    this.mixer = null;
-    this.currentModel = group;
-    this.isCustomGlb = false;
-    this.modelSlot.add(group);
+  public isReady(): boolean {
+    return this.ready;
   }
 
-  public async tryLoadDefaultGlb(): Promise<boolean> {
-    const url = './models/lion.glb';
-    try {
-      await this.loadGlbFromUrl(url);
-      return true;
-    } catch {
-      return false;
+  /**
+   * Loads the bundled lion.glb with up to 3 automatic attempts so slow/flaky mobile networks succeed cleanly.
+   */
+  public async loadBundledLion(onProgress?: (pct: number) => void): Promise<boolean> {
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await this.loadGlbWithProgress(lionModelUrl, onProgress);
+        this.ready = true;
+        this.shadowMesh.visible = true;
+        return true;
+      } catch (err) {
+        console.warn(`Lion model load attempt ${attempt}/${maxAttempts} failed:`, err);
+        if (attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, attempt * 900));
+        }
+      }
     }
+    return false;
   }
 
-  public async loadGlbFromFile(file: File): Promise<void> {
-    const objectUrl = URL.createObjectURL(file);
-    try {
-      await this.loadGlbFromUrl(objectUrl);
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
+  private loadGlbWithProgress(url: string, onProgress?: (pct: number) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.loader.load(
+        url,
+        (gltf) => {
+          this.mountLoadedGltf(gltf);
+          onProgress?.(100);
+          resolve();
+        },
+        (evt) => {
+          if (!onProgress) return;
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+            onProgress(pct);
+          } else {
+            // Fallback estimate (~1.5 MB uncompressed) if server omits Content-Length
+            const pct = Math.min(95, Math.round((evt.loaded / 1_550_000) * 100));
+            onProgress(pct);
+          }
+        },
+        (err) => reject(err)
+      );
+    });
   }
 
-  public async loadGlbFromUrl(url: string): Promise<void> {
-    const gltf = await this.loader.loadAsync(url);
+  private mountLoadedGltf(gltf: { scene: THREE.Group; animations: THREE.AnimationClip[] }): void {
     const model = gltf.scene;
 
     model.updateMatrixWorld(true);
@@ -160,7 +170,6 @@ export class LionRig {
     let boneCount = 0;
 
     model.traverse((obj) => {
-      // Detect our 9-bone running skeleton if present
       if (obj.name === 'Hips') { foundBones.hips = obj; boneCount++; }
       else if (obj.name === 'Spine') { foundBones.spine = obj; boneCount++; }
       else if (obj.name === 'Head') { foundBones.head = obj; boneCount++; }
@@ -175,13 +184,12 @@ export class LionRig {
         const mesh = obj as THREE.Mesh;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        mesh.frustumCulled = false; // Important for SkinnedMesh during jumps/rolls
+        mesh.frustumCulled = false;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of mats) {
           if (mat && 'roughness' in mat) {
             const std = mat as THREE.MeshStandardMaterial;
             std.envMapIntensity = 0.72;
-            // Prevent overly dark metallic look under outdoor daylight
             if (std.metalness > 0.35) std.metalness = 0.25;
             std.needsUpdate = true;
           }
@@ -191,26 +199,18 @@ export class LionRig {
 
     wrapper.add(model);
     this.clearCurrentModel();
-    this.placeholderParts = {};
     this.riggedBones = boneCount >= 7 ? foundBones : null;
     this.currentModel = wrapper;
-    this.isCustomGlb = true;
     this.modelSlot.add(wrapper);
 
-    // If an imported external .glb contains baked AnimationClips (e.g. from Mixamo/Hunyuan), play it!
     if (gltf.animations && gltf.animations.length > 0) {
       this.mixer = new THREE.AnimationMixer(model);
       const runClip =
         gltf.animations.find((c) => /run|sprint|jog/i.test(c.name)) || gltf.animations[0];
-      const action = this.mixer.clipAction(runClip);
-      action.play();
+      this.mixer.clipAction(runClip).play();
     } else {
       this.mixer = null;
     }
-  }
-
-  public isUsingCustomModel(): boolean {
-    return this.isCustomGlb;
   }
 
   private clearCurrentModel(): void {
@@ -292,13 +292,13 @@ export class LionRig {
   }
 
   public update(dt: number, state: LionAnimState, worldY: number): void {
-    // Keep ground shadow pinned to y = 0.025 regardless of jump height
+    if (!this.ready) return;
+
     this.shadowMesh.position.y = 0.025 - worldY;
     const heightFactor = Math.max(0.35, 1 - worldY * 0.22);
     this.shadowMesh.scale.setScalar(heightFactor);
     (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = 0.9 * heightFactor;
 
-    // Power-up visuals
     this.shieldBubble.visible = state.hasShield;
     if (state.hasShield) {
       this.shieldBubble.rotation.y += dt * 1.8;
@@ -314,14 +314,12 @@ export class LionRig {
       this.magnetAura.position.y = Math.sin(performance.now() * 0.01) * 0.08;
     }
 
-    // Invulnerability blink after shield breaks
     if (state.invulnTimer > 0) {
       this.modelSlot.visible = Math.floor(state.invulnTimer * 18) % 2 === 0;
     } else {
       this.modelSlot.visible = true;
     }
 
-    // Title screen: grounded confident stance with gentle breathing & curious head turn
     if (state.phase === 'title') {
       this.modelSlot.position.y = 0;
       this.idleTime += dt;
@@ -330,13 +328,10 @@ export class LionRig {
       this.animPivot.scale.set(1, 1, 1);
       if (this.riggedBones) {
         this.poseRigIdle(this.idleTime, dt);
-      } else {
-        this.animatePlaceholderLimbs(this.idleTime * 2.2, 0.12);
       }
       return;
     }
 
-    // Crash stumble pose
     if (state.phase === 'gameover') {
       this.modelSlot.position.y = 0;
       const t = Math.min(state.crashTimer, 0.7);
@@ -354,7 +349,6 @@ export class LionRig {
       return;
     }
 
-    // --- Active Running / Jumping / Rolling (facing -Z, so base yaw = PI) ---
     const strideFreq = 12.8 + (state.speed - GAME_CONFIG.baseSpeed) * 0.3;
     this.runCycle += dt * strideFreq;
 
@@ -362,7 +356,6 @@ export class LionRig {
       this.mixer.update(dt * (state.speed / GAME_CONFIG.baseSpeed));
     }
 
-    // Smooth banking lean into lane changes
     const targetBank = THREE.MathUtils.clamp(-state.laneVelX * 0.036, -0.28, 0.28);
     const targetYaw = THREE.MathUtils.clamp(-state.laneVelX * 0.024, -0.24, 0.24);
     this.currentBankZ = THREE.MathUtils.lerp(this.currentBankZ, targetBank, Math.min(1, dt * 14));
@@ -376,7 +369,6 @@ export class LionRig {
     let scaleZ = 1;
 
     if (state.isRolling) {
-      // Sleek tucked forward somersault cleanly pivoted around body center above ground
       const p = state.rollProgress;
       const squashEnvelope = Math.sin(Math.min(1, p) * Math.PI);
       const sq = Math.max(0.5, squashEnvelope);
@@ -397,31 +389,19 @@ export class LionRig {
       rotX = -0.1 * velNorm;
       if (this.riggedBones) {
         this.poseRigJump(velNorm, dt);
-      } else {
-        this.animatePlaceholderLimbs(this.runCycle * 0.35, 0.4);
       }
     } else {
       this.modelSlot.position.y = 0;
-      if (this.riggedBones || this.mixer) {
-        // REAL ATHLETIC RUNNING! Crisp subtle vertical cadence (no pogo-stick hopping!)
-        const cadenceBob = Math.abs(Math.sin(this.runCycle)) * 0.048;
-        posY = cadenceBob;
+      const cadenceBob = Math.abs(Math.sin(this.runCycle)) * 0.048;
+      posY = cadenceBob;
 
-        // Tiny crisp landing cushion only right after jump touchdown
-        const landSq = state.landSquash * 0.1;
-        scaleY = 1 - landSq;
-        scaleX = 1 + landSq * 0.5;
-        scaleZ = 1 + landSq * 0.5;
+      const landSq = state.landSquash * 0.1;
+      scaleY = 1 - landSq;
+      scaleX = 1 + landSq * 0.5;
+      scaleZ = 1 + landSq * 0.5;
 
-        if (this.riggedBones) {
-          this.poseRigRun(this.runCycle, state.speed, dt);
-        }
-      } else {
-        // Fallback for unrigged static third-party .glb
-        const hop = Math.abs(Math.sin(this.runCycle * 0.8));
-        posY = hop * 0.12;
-        rotX = -0.12;
-        this.animatePlaceholderLimbs(this.runCycle, 1.0);
+      if (this.riggedBones) {
+        this.poseRigRun(this.runCycle, state.speed, dt);
       }
     }
 
@@ -443,14 +423,6 @@ export class LionRig {
     obj.rotation.z = THREE.MathUtils.lerp(obj.rotation.z, tz, alpha);
   }
 
-  /**
-   * Authentic athletic chibi sprint cycle:
-   * - Alternating thighs (-0.72 forward drive, +0.72 back push-off)
-   * - Dynamic knee bend (+0.95 rad back kick so sneaker soles flash behind!)
-   * - Forward torso sprint lean + hip/shoulder counter-twist
-   * - Opposite-phase left arm pump & cozy book-arm jog rhythm
-   * - Stabilized head looking straight down the campus track
-   */
   private poseRigRun(cycle: number, speed: number, dt: number): void {
     const b = this.riggedBones!;
     const s = Math.sin(cycle);
@@ -458,12 +430,10 @@ export class LionRig {
     const a = Math.min(1, dt * 22);
     const intensity = THREE.MathUtils.clamp(0.92 + (speed - GAME_CONFIG.baseSpeed) * 0.015, 0.9, 1.18);
 
-    // Legs (right-hand rule around +X: negative X swings leg FORWARD +Z, positive X kicks BACK -Z)
     const stride = 0.72 * intensity;
     const leftHipX = -s * stride;
     const rightHipX = s * stride;
 
-    // Knees always bend backward (positive X), peaking during kick-back & recovery swing
     const leftKneeX = Math.max(0.06, -s * 0.48 - c * 0.46 + 0.42) * intensity;
     const rightKneeX = Math.max(0.06, s * 0.48 + c * 0.46 + 0.42) * intensity;
 
@@ -472,14 +442,10 @@ export class LionRig {
     this.lerpRot(b.rightThigh, rightHipX, 0, -0.04, a);
     this.lerpRot(b.rightShin, rightKneeX, 0, 0, a);
 
-    // Pelvis & torso counter-rotation + athletic forward sprint lean (+X leans torso toward +Z)
     this.lerpRot(b.hips, 0.04, -s * 0.14, s * 0.045, a);
     this.lerpRot(b.spine, 0.21, s * 0.22, -s * 0.05, a);
-
-    // Head stays level and stabilized forward
     this.lerpRot(b.head, -0.15 + Math.abs(s) * 0.04, -s * 0.1, 0, a);
 
-    // Free left arm pumps briskly opposite left leg; right book arm pumps gently in rhythm
     this.lerpRot(b.leftArm, s * 0.78 * intensity, 0, 0.12, a);
     this.lerpRot(b.rightArm, -s * 0.22 - 0.1, 0, -0.04, a);
   }
@@ -487,7 +453,6 @@ export class LionRig {
   private poseRigJump(velNorm: number, dt: number): void {
     const b = this.riggedBones!;
     const a = Math.min(1, dt * 15);
-    // Energetic mid-air hurdle-clear runner pose (lead knee tucked high, trail leg swept back)
     this.lerpRot(b.leftThigh, -0.82, 0, 0.06, a);
     this.lerpRot(b.leftShin, 1.05, 0, 0, a);
     this.lerpRot(b.rightThigh, 0.56, 0, -0.06, a);
@@ -502,7 +467,6 @@ export class LionRig {
   private poseRigRoll(dt: number): void {
     const b = this.riggedBones!;
     const a = Math.min(1, dt * 20);
-    // Tight tucked gymnastic roll pose
     this.lerpRot(b.leftThigh, -0.95, 0, 0.08, a);
     this.lerpRot(b.leftShin, 1.35, 0, 0, a);
     this.lerpRot(b.rightThigh, -0.95, 0, -0.08, a);
@@ -541,55 +505,5 @@ export class LionRig {
     this.lerpRot(b.leftShin, 0.45, 0, 0, a);
     this.lerpRot(b.rightThigh, 0.25, 0, -0.12, a);
     this.lerpRot(b.rightShin, 0.35, 0, 0, a);
-  }
-
-  private animatePlaceholderLimbs(cycle: number, amplitude: number): void {
-    if (this.isCustomGlb) return;
-    const s = Math.sin(cycle) * amplitude;
-    if (this.placeholderParts.leftArm) this.placeholderParts.leftArm.rotation.x = s * 0.65;
-    if (this.placeholderParts.rightArm) this.placeholderParts.rightArm.rotation.x = -s * 0.65;
-    if (this.placeholderParts.leftFoot) {
-      this.placeholderParts.leftFoot.rotation.x = -s * 0.55;
-      this.placeholderParts.leftFoot.position.z = Math.max(0, s) * 0.08;
-    }
-    if (this.placeholderParts.rightFoot) {
-      this.placeholderParts.rightFoot.rotation.x = s * 0.55;
-      this.placeholderParts.rightFoot.position.z = Math.max(0, -s) * 0.08;
-    }
-    if (this.placeholderParts.headGroup) this.placeholderParts.headGroup.rotation.z = s * 0.045;
-  }
-
-  private buildBlindBoxPlaceholder(): {
-    group: THREE.Group;
-    parts: LionRig['placeholderParts'];
-  } {
-    const group = new THREE.Group();
-    const matMane = new THREE.MeshStandardMaterial({ color: 0xffa818, roughness: 0.38 });
-    const matWhite = new THREE.MeshStandardMaterial({ color: 0xf8fbff, roughness: 0.4 });
-    const matBlue = new THREE.MeshStandardMaterial({ color: 0x1692ef, roughness: 0.35 });
-    const matCream = new THREE.MeshStandardMaterial({ color: 0xfff6e9, roughness: 0.45 });
-
-    const leftFoot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.36), matBlue);
-    leftFoot.position.set(0.16, 0.08, 0.04);
-    const rightFoot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.36), matBlue);
-    rightFoot.position.set(-0.16, 0.08, 0.04);
-
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.29, 0.52, 16), matWhite);
-    torso.position.set(0, 0.46, 0);
-
-    const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.2, 6, 10), matWhite);
-    leftArm.position.set(0.32, 0.5, 0);
-    const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.2, 6, 10), matWhite);
-    rightArm.position.set(-0.32, 0.5, 0);
-
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 1.12, 0);
-    headGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.46, 16, 14), matMane));
-    const face = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 14), matCream);
-    face.position.z = 0.16;
-    headGroup.add(face);
-
-    group.add(leftFoot, rightFoot, torso, leftArm, rightArm, headGroup);
-    return { group, parts: { leftArm, rightArm, leftFoot, rightFoot, headGroup } };
   }
 }

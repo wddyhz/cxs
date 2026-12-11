@@ -105,10 +105,14 @@ export class ParkourEngine {
     this.scene.fog = new THREE.Fog(0xcbeeff, 54, 128);
 
     // Subtle studio IBL environment so PBR textures gleam without washing out colors
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.28;
-    pmrem.dispose();
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.28;
+      pmrem.dispose();
+    } catch {
+      // Fallback safely on constrained mobile WebViews
+    }
 
     this.camera = new THREE.PerspectiveCamera(56, 1, 0.1, 240);
 
@@ -143,8 +147,8 @@ export class ParkourEngine {
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.handleResize();
 
-    // Auto-check if user placed public/models/lion.glb
-    void this.tryAutoLoadCustomModel();
+    // Load bundled HD rigged lion model with progress & automatic retries
+    void this.loadCharacterModel();
 
     this.lastTime = performance.now();
     this.loop(this.lastTime);
@@ -176,22 +180,19 @@ export class ParkourEngine {
     this.scene.add(rim);
   }
 
-  private async tryAutoLoadCustomModel(): Promise<void> {
-    const loaded = await this.lion.tryLoadDefaultGlb();
-    if (loaded) {
-      this.callbacks.onModelStatus('当前形象：已加载高清骨骼版 lion.glb ✨（支持真实迈腿跑步）');
-    }
+  public async loadCharacterModel(): Promise<void> {
+    this.callbacks.onModelState({ status: 'loading', progress: 0 });
+    const loaded = await this.lion.loadBundledLion((pct) => {
+      this.callbacks.onModelState({ status: 'loading', progress: pct });
+    });
+    this.callbacks.onModelState({
+      status: loaded ? 'ready' : 'error',
+      progress: loaded ? 100 : 0,
+    });
   }
 
-  public async loadLocalGlbFile(file: File): Promise<void> {
-    this.callbacks.onModelStatus(`正在加载 ${file.name} ...`);
-    try {
-      await this.lion.loadGlbFromFile(file);
-      this.callbacks.onModelStatus(`当前形象：已加载本地模型 ${file.name} ✨（刷新后恢复默认，永久替换请放入 public/models/lion.glb）`);
-    } catch (err) {
-      console.error('Failed to load GLB:', err);
-      this.callbacks.onModelStatus('模型加载失败：请确认是有效的 .glb 文件');
-    }
+  public isModelReady(): boolean {
+    return this.lion.isReady();
   }
 
   public getBestScore(): number {
@@ -203,6 +204,7 @@ export class ParkourEngine {
   }
 
   public startRun(): void {
+    if (!this.lion.isReady()) return;
     this.audio.unlock();
     this.clearEntities();
     this.particles.clear();
