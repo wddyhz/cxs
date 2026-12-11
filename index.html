@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#56b8ff" />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <title>小狮子校园冲刺 · 3D 跑酷</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" aria-label="小狮子校园冲刺 3D 游戏画面"></canvas>
+
+      <!-- In-Game HUD -->
+      <div id="hud" class="hud hidden">
+        <div class="hud-top">
+          <div class="hud-scores">
+            <div class="pill score-pill">
+              <span class="pill-label">分数</span>
+              <span id="hud-score" class="pill-value">0</span>
+            </div>
+            <div class="pill chip-pill">
+              <span class="chip-icon" aria-hidden="true">⚡</span>
+              <span id="hud-chips" class="pill-value">0</span>
+            </div>
+            <div class="pill dist-pill">
+              <span id="hud-dist" class="pill-value">0m</span>
+            </div>
+          </div>
+          <div class="hud-actions">
+            <button id="btn-sound" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
+              🔊
+            </button>
+            <button id="btn-pause" class="icon-btn" type="button" title="暂停" aria-label="暂停">
+              ⏸
+            </button>
+          </div>
+        </div>
+
+        <div id="powerup-bar" class="powerup-bar">
+          <div id="pu-magnet" class="pu-badge pu-magnet hidden">
+            <span class="pu-icon">🧲</span>
+            <span class="pu-name">磁铁</span>
+            <div class="pu-track"><div id="pu-magnet-fill" class="pu-fill"></div></div>
+          </div>
+          <div id="pu-shield" class="pu-badge pu-shield hidden">
+            <span class="pu-icon">🛡️</span>
+            <span class="pu-name">护盾</span>
+            <span class="pu-status">生效中</span>
+          </div>
+        </div>
+
+        <div id="milestone-toast" class="milestone-toast hidden"></div>
+        <div id="control-hint" class="control-hint hidden"></div>
+      </div>
+
+      <!-- Title Overlay -->
+      <div id="screen-title" class="overlay screen-title">
+        <div class="title-header">
+          <div class="campus-tag">SUNNY CAMPUS RUN · 3D</div>
+          <h1 class="game-title">小狮子校园冲刺</h1>
+          <p class="game-subtitle">躲开早八路障，收集校园能量芯！</p>
+        </div>
+
+        <div class="title-footer">
+          <div class="best-banner">
+            <span>🏆 本地最高分</span>
+            <strong id="title-best">0</strong>
+          </div>
+
+          <button id="btn-start" class="primary-btn" type="button">
+            开始冲刺
+          </button>
+
+          <div class="title-tools">
+            <label class="ghost-btn file-btn" for="glb-upload">
+              🦁 试穿本地 .glb 模型
+            </label>
+            <input id="glb-upload" type="file" accept=".glb,.gltf" hidden />
+            <button id="btn-title-sound" class="ghost-btn" type="button">
+              🔊 音效：开
+            </button>
+          </div>
+          <p id="model-status" class="model-status">
+            当前形象：盲盒占位小狮子（将 lion.glb 放入 public/models/ 可自动替换）
+          </p>
+
+          <div class="controls-legend">
+            <span>💻 方向键 / WASD / 空格</span>
+            <span>📱 上下左右滑动</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="screen-pause" class="overlay screen-modal hidden">
+        <div class="modal-card">
+          <h2>课间休息中</h2>
+          <p class="modal-desc">喘口气，小狮子等你继续冲！</p>
+          <div class="modal-buttons">
+            <button id="btn-resume" class="primary-btn" type="button">继续奔跑</button>
+            <button id="btn-pause-restart" class="secondary-btn" type="button">重新开始</button>
+            <button id="btn-pause-home" class="ghost-btn" type="button">返回主页</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over & Scorecard Overlay -->
+      <div id="screen-gameover" class="overlay screen-modal hidden">
+        <div class="modal-card gameover-card">
+          <div class="gameover-head">
+            <span id="go-badge" class="go-title-badge">校园小旋风</span>
+            <span id="go-new-best" class="new-best-pill hidden">🎉 新纪录!</span>
+          </div>
+          <h2 class="go-heading">本局冲刺完成</h2>
+
+          <div class="go-stats">
+            <div class="stat-box">
+              <span class="stat-label">最终得分</span>
+              <strong id="go-score" class="stat-num accent">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">奔跑距离</span>
+              <strong id="go-dist" class="stat-num">0m</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">能量芯</span>
+              <strong id="go-chips" class="stat-num">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">最高纪录</span>
+              <strong id="go-best" class="stat-num">0</strong>
+            </div>
+          </div>
+
+          <div class="scorecard-preview-wrap">
+            <img id="scorecard-img" class="scorecard-img" alt="局末战绩卡预览" />
+            <p class="scorecard-tip">手机端可长按上方战绩图直接保存或转发给朋友</p>
+          </div>
+
+          <div class="modal-buttons">
+            <button id="btn-restart" class="primary-btn" type="button">再来一局</button>
+            <button id="btn-save-card" class="secondary-btn" type="button">下载战绩图</button>
+            <button id="btn-go-home" class="ghost-btn" type="button">返回主页</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
